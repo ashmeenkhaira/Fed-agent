@@ -1,202 +1,154 @@
 import streamlit as st
-
-# Add a title for your application
-st.title("Medical Report Generator")
-
-# Add a brief description
-st.write("Upload a chest X-ray image and the model will generate a medical report.")
-
-# Add a file uploader
-uploaded_file = st.file_uploader("Choose a chest X-ray image...", type=["png", "jpg", "jpeg"])
 from PIL import Image
-
-if uploaded_file is not None:
-    # Display the uploaded image
-    image = Image.open(uploaded_file)
-    st.image(image, caption='Uploaded Image.', use_column_width=True)
-
-    # Add a button to generate the report
-    generate_button = st.button("Generate Report")
-
-    # Placeholder for the generated report
-    report_placeholder = st.empty()
 import torch
-from transformers import (
-    VisionEncoderDecoderModel,
-    ViTImageProcessor,
-    GPT2Tokenizer
-)
-
-# --- Load Model Components ---
-@st.cache_resource # Cache the model to avoid reloading on each interaction
-def load_model():
-    model_path = './vit-gpt2-medical-report-generator'
-    try:
-        model = VisionEncoderDecoderModel.from_pretrained(model_path)
-        processor = ViTImageProcessor.from_pretrained(model_path)
-        tokenizer = GPT2Tokenizer.from_pretrained(model_path)
-        # Set pad token for tokenizer if it's GPT2
-        if tokenizer.pad_token is None:
-             tokenizer.pad_token = tokenizer.eos_token
-             model.config.decoder.pad_token_id = tokenizer.pad_token_id
-             model.config.pad_token_id = tokenizer.pad_token_id
-        return model, processor, tokenizer
-    except Exception as e:
-        st.error(f"Error loading model components: {e}")
-        return None, None, None
-
-model, processor, tokenizer = load_model()
-
-if model is not None and generate_button:
-    with st.spinner("Generating report..."):
-        try:
-            # Prepare the image for the model
-            pixel_values = processor(images=image.convert("RGB"), return_tensors="pt").pixel_values
-
-            # Generate the report
-            output_ids = model.generate(
-                pixel_values,
-                max_length=256, # Set maximum length for the generated text
-                num_beams=4,      # Use beam search for better quality
-                early_stopping=True,
-                no_repeat_ngram_size=2, # Prevent repeating ngrams
-                pad_token_id=tokenizer.pad_token_id,
-                eos_token_id=tokenizer.eos_token_id,
-                bos_token_id=tokenizer.bos_token_id,
-            )
-
-            # Decode the generated tokens into text
-            generated_report = tokenizer.decode(output_ids[0], skip_special_tokens=True)
-
-            # Display the generated report
-            report_placeholder.subheader("Generated Medical Report:")
-            report_placeholder.write(generated_report)
-
-        except Exception as e:
-            report_placeholder.error(f"An error occurred during report generation: {e}")
-import torch
-from transformers import (
-    VisionEncoderDecoderModel,
-    ViTImageProcessor,
-    GPT2Tokenizer
-)
+from transformers import VisionEncoderDecoderModel, ViTImageProcessor, GPT2Tokenizer
 import os # Import os module
 
-# --- Load Model Components ---
-@st.cache_resource # Cache the model to avoid reloading on each interaction
-def load_model():
-    # IMPORTANT: Update this path to point to the SPECIFIC CHECKPOINT folder
-    # where your model files (model.safetensors, config.json etc.) are located.
-    model_path = '/content/vit-gpt2-medical-report-generator/checkpoint-375' # <--- UPDATE THIS PATH
+# --- Configuration ---
+# IMPORTANT: Update this path to point to the SPECIFIC CHECKPOINT folder
+# (e.g., 'checkpoint-375') where your model files (model.safetensors, config.json etc.)
+# are located after training.
+MODEL_DIR = './vit-gpt2-medical-report-generator/checkpoint-375' # <--- CONFIRM THIS PATH
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
+# --- 1. Load Model Components (Core Model) ---
+@st.cache_resource # Cache the model to avoid reloading on each interaction
+def load_model_components():
+    """Loads the fine-tuned model, processor, and tokenizer from the saved directory."""
+    
     # Check if the model directory exists
-    if not os.path.exists(model_path):
-        st.error(f"Model directory not found at: '{model_path}'. Please check the path.")
+    if not os.path.exists(MODEL_DIR) or not os.path.isdir(MODEL_DIR):
+        st.error(f"Model directory not found at: '{MODEL_DIR}'. "
+                 "Please ensure the path is correct and contains your model files.")
+        return None, None, None
+    
+    # Check if essential files exist within the specified MODEL_DIR
+    # This helps catch issues if the folder is empty or not a valid model folder
+    if not os.path.exists(os.path.join(MODEL_DIR, 'config.json')) or \
+       not (os.path.exists(os.path.join(MODEL_DIR, 'model.safetensors')) or \
+            os.path.exists(os.path.join(MODEL_DIR, 'pytorch_model.bin'))):
+        st.error(f"Essential model files (config.json, model.safetensors/pytorch_model.bin) "
+                 f"not found in '{MODEL_DIR}'. "
+                 "Ensure this folder is the correct checkpoint directory for the trained model.")
         return None, None, None
 
     try:
-        model = VisionEncoderDecoderModel.from_pretrained(model_path)
-        processor = ViTImageProcessor.from_pretrained(model_path)
-        tokenizer = GPT2Tokenizer.from_pretrained(model_path)
-        # Set pad token for tokenizer if it's GPT2
+        model = VisionEncoderDecoderModel.from_pretrained(MODEL_DIR).to(DEVICE)
+        processor = ViTImageProcessor.from_pretrained(MODEL_DIR)
+        tokenizer = GPT2Tokenizer.from_pretrained(MODEL_DIR)
+        
+        # Set pad token for tokenizer if it's GPT2, and update model config
         if tokenizer.pad_token is None:
-             tokenizer.pad_token = tokenizer.eos_token
-             model.config.decoder.pad_token_id = tokenizer.pad_token_id
-             model.config.pad_token_id = tokenizer.pad_token_id
+            tokenizer.pad_token = tokenizer.eos_token
+        model.config.decoder.pad_token_id = tokenizer.pad_token_id
+        model.config.pad_token_id = tokenizer.pad_token_id
+        
+        st.success("✅ AI Model Loaded Successfully!")
         return model, processor, tokenizer
     except Exception as e:
-        st.error(f"Error loading model components from '{model_path}': {e}")
+        st.error(f"Error loading model components from '{MODEL_DIR}': {e}")
+        st.warning("Ensure all required files are in the specified directory and libraries are installed.")
         return None, None, None
 
-model, processor, tokenizer = load_model()
+# Load the model components once at startup
+model, processor, tokenizer = load_model_components()
 
-if model is not None and generate_button:
-    with st.spinner("Generating report..."):
+# --- 2. Define the Inference Function for the Core Model ---
+def generate_report_from_image(image):
+    """Generates a medical report from an image using the live model."""
+    if model is None or processor is None or tokenizer is None:
+        return "Model components are not loaded. Cannot generate report."
+
+    with st.spinner('🔬 Core model is analyzing the image...'):
         try:
-            # Prepare the image for the model
-            pixel_values = processor(images=image.convert("RGB"), return_tensors="pt").pixel_values
-
-            # Generate the report
-            output_ids = model.generate(
+            pixel_values = processor(images=image.convert("RGB"), return_tensors="pt").pixel_values.to(DEVICE)
+            generated_ids = model.generate(
                 pixel_values,
-                max_length=256, # Set maximum length for the generated text
-                num_beams=4,      # Use beam search for better quality
+                max_length=256,
+                num_beams=4,
+                length_penalty=2.0,
                 early_stopping=True,
                 no_repeat_ngram_size=2, # Prevent repeating ngrams
                 pad_token_id=tokenizer.pad_token_id,
                 eos_token_id=tokenizer.eos_token_id,
                 bos_token_id=tokenizer.bos_token_id,
             )
-
-            # Decode the generated tokens into text
-            generated_report = tokenizer.decode(output_ids[0], skip_special_tokens=True)
-
-            # Display the generated report
-            report_placeholder.subheader("Generated Medical Report:")
-            report_placeholder.write(generated_report)
-
+            preds = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
+            report = [pred.strip() for pred in preds]
+            return report[0] if report else "Could not generate a report."
         except Exception as e:
-            report_placeholder.error(f"An error occurred during report generation: {e}")
-import torch
-from transformers import (
-    VisionEncoderDecoderModel,
-    ViTImageProcessor,
-    GPT2Tokenizer
-)
-import os # Import os module
+            st.error(f"An error occurred during report generation: {e}")
+            return f"Error during generation: {e}"
 
-# --- Load Model Components ---
-@st.cache_resource # Cache the model to avoid reloading on each interaction
-def load_model():
-    # IMPORTANT: Update this path to point to the SPECIFIC CHECKPOINT folder
-    # where your model files (model.safetensors, config.json etc.) are located.
-    model_path = '/content/vit-gpt2-medical-report-generator/checkpoint-375' # <--- UPDATE THIS PATH
 
-    # Check if the model directory exists
-    if not os.path.exists(model_path):
-        st.error(f"Model directory not found at: '{model_path}'. Please check the path.")
-        return None, None, None
+# --- 3. Define the Agentic Layer Functions ---
+# The agent's knowledge base (its second "tool")
+KNOWLEDGE_BASE = {
+    "pleural effusion": "A buildup of fluid in the pleural space, an area between the layers of tissue that line the lungs and the chest cavity.",
+    "pneumothorax": "A collapsed lung, which occurs when air leaks into the space between your lung and chest wall.",
+    "cardiomegaly": "An enlarged heart, which is usually a sign of an underlying condition.",
+    "consolidation": "A region of lung tissue that has filled with liquid instead of air, often a sign of pneumonia.",
+    "opacity": "An area on an X-ray that appears whiter, suggesting it is denser than normal tissue."
+}
 
-    try:
-        model = VisionEncoderDecoderModel.from_pretrained(model_path)
-        processor = ViTImageProcessor.from_pretrained(model_path)
-        tokenizer = GPT2Tokenizer.from_pretrained(model_path)
-        # Set pad token for tokenizer if it's GPT2
-        if tokenizer.pad_token is None:
-             tokenizer.pad_token = tokenizer.eos_token
-             model.config.decoder.pad_token_id = tokenizer.pad_token_id
-             model.config.pad_token_id = tokenizer.pad_token_id
-        return model, processor, tokenizer
-    except Exception as e:
-        st.error(f"Error loading model components from '{model_path}': {e}")
-        return None, None, None
+def run_diagnostic_agent_workflow(image):
+    """The main agentic workflow."""
+    # Step 1: Use the live model to generate a draft report.
+    draft_report_text = generate_report_from_image(image)
+    
+    # Step 2: Reason and extract keywords from the generated text.
+    with st.spinner('🤖 Agent is cross-referencing its knowledge base...'):
+        findings_text = draft_report_text.lower()
+        extracted_keywords = [key for key in KNOWLEDGE_BASE if key in findings_text]
 
-model, processor, tokenizer = load_model()
+    # Step 3: Use the knowledge base to enrich the report.
+    agent_notes = {key.title(): KNOWLEDGE_BASE[key] for key in extracted_keywords}
 
-if model is not None and generate_button:
-    with st.spinner("Generating report..."):
-        try:
-            # Prepare the image for the model
-            pixel_values = processor(images=image.convert("RGB"), return_tensors="pt").pixel_values
+    return draft_report_text, agent_notes
 
-            # Generate the report
-            output_ids = model.generate(
-                pixel_values,
-                max_length=256, # Set maximum length for the generated text
-                num_beams=4,      # Use beam search for better quality
-                early_stopping=True,
-                no_repeat_ngram_size=2, # Prevent repeating ngrams
-                pad_token_id=tokenizer.pad_token_id,
-                eos_token_id=tokenizer.eos_token_id,
-                bos_token_id=tokenizer.bos_token_id,
-            )
+# --- 4. Streamlit User Interface ---
+st.set_page_config(layout="wide", page_title="AI Medical Diagnostic Agent")
+st.title("🩺 AI Medical Diagnostic Agent")
 
-            # Decode the generated tokens into text
-            generated_report = tokenizer.decode(output_ids[0], skip_special_tokens=True)
+if model is None or processor is None or tokenizer is None:
+    st.info("Please resolve the model loading issues displayed above to proceed.")
+else:
+    st.markdown("Upload a chest X-ray to generate a draft report and see the AI agent provide additional clinical context.")
 
-            # Display the generated report
-            report_placeholder.subheader("Generated Medical Report:")
-            report_placeholder.write(generated_report)
+    col1, col2 = st.columns([1, 1.2]) # Adjust column width ratio
 
-        except Exception as e:
-            report_placeholder.error(f"An error occurred during report generation: {e}")
+    with col1:
+        st.header("1. Upload X-Ray")
+        uploaded_file = st.file_uploader("Choose an image...", type=["png", "jpg", "jpeg"])
+
+        if uploaded_file:
+            image = Image.open(uploaded_file)
+            st.image(image, caption='Uploaded Chest X-Ray', use_column_width=True)
+            
+            # The button should trigger the full agentic workflow
+            if st.button('🚀 Run Diagnostic Agent', use_container_width=True):
+                report, notes = run_diagnostic_agent_workflow(image)
+                # Store results in session state to display them in the other column
+                st.session_state['report'] = report
+                st.session_state['notes'] = notes
+                st.session_state['run_complete'] = True
+        else:
+            # Clear previous results if no file is uploaded
+            if 'run_complete' in st.session_state:
+                del st.session_state['run_complete']
+
+    with col2:
+        st.header("2. Agent's Analysis")
+        # Display results only if the workflow has been run
+        if 'run_complete' in st.session_state and st.session_state['run_complete']:
+            st.subheader("📝 Draft Report (from AI Model)")
+            st.info(st.session_state['report'])
+            
+            st.subheader("🤖 Agent's Clinical Notes")
+            if st.session_state['notes']:
+                for term, definition in st.session_state['notes'].items():
+                    st.success(f"**{term}:** {definition}")
+            else:
+                st.success("No key clinical terms were identified for enrichment.")
+        else:
+            st.info("Upload an X-ray and click 'Run Diagnostic Agent' to see the analysis here.")

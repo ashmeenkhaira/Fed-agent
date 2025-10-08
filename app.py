@@ -87,7 +87,7 @@ import os # Import os module
 def load_model():
     # IMPORTANT: Update this path to point to the SPECIFIC CHECKPOINT folder
     # where your model files (model.safetensors, config.json etc.) are located.
-    model_path = './vit-gpt2-medical-report-generator/checkpoint-375' # <--- UPDATE THIS PATH
+    model_path = '/content/vit-gpt2-medical-report-generator/checkpoint-375' # <--- UPDATE THIS PATH
 
     # Check if the model directory exists
     if not os.path.exists(model_path):
